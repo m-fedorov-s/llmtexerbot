@@ -1,0 +1,16 @@
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      - ALLOWED_USER_IDS=${ALLOWED_USER_IDS}
+      - LLM_MODEL=${LLM_MODEL:-google/gemini-2.0-flash-001}
+      - RENDER_TIMEOUT=${RENDER_TIMEOUT:-60s}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    # No ports needed — the bot uses long-polling, not webhooks.
