@@ -8,14 +8,20 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
 
-const latexTemplate = `\documentclass[preview,border=2pt]{standalone}
+const latexTemplate = `\documentclass[preview,border=5pt,width=8cm]{standalone}
+\usepackage[paperwidth=10cm, paperheight=50cm]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T2A]{fontenc}
+\usepackage[russian]{babel}
 \usepackage{amsmath}
 \usepackage{amssymb}
 \usepackage{amsfonts}
+\frenchspacing
 \begin{document}
-$$ %s $$
+%s
 \end{document}
 `
 
@@ -29,32 +35,209 @@ func New(timeout time.Duration) *Renderer {
 	return &Renderer{timeout: timeout}
 }
 
-// stripMathDelimiters removes any outer math delimiters from a LaTeX formula
-// string that an LLM may have included (e.g. $$ ... $$, \[ ... \], $ ... $).
-// Stripping prevents nested delimiters when the formula is inserted into the
-// template, which already wraps the content in $$ ... $$.
-func stripMathDelimiters(s string) string {
+// dangerousCommands is the denylist of LaTeX control words whose execution
+// could cause file I/O, shell execution, macro redefinition, category-code
+// manipulation, or other unsafe side-effects. Matching is case-insensitive.
+//
+// \begin and \end are intentionally NOT in this list so that environments
+// such as enumerate, itemize, align, etc. continue to work.
+//
+// \endcsname and \repeat are intentionally NOT in this list: they are
+// terminators/closers that are harmless on their own.
+var dangerousCommands = map[string]bool{
+	// File I/O and shell execution
+	"input":       true,
+	"include":     true,
+	"includeonly": true,
+	"openin":      true,
+	"openout":     true,
+	"read":        true,
+	"write":       true,
+	// Package / class loading
+	"usepackage":     true,
+	"requirepackage": true,
+	"documentclass":  true,
+	"loadclass":      true,
+	// Macro definition primitives
+	"def":              true,
+	"edef":             true,
+	"gdef":             true,
+	"xdef":             true,
+	"let":              true,
+	"futurelet":        true,
+	"newcommand":       true,
+	"renewcommand":     true,
+	"providecommand":   true,
+	"newenvironment":   true,
+	"renewenvironment": true,
+	"newtheorem":       true,
+	"newcounter":       true,
+	// Low-level TeX expansion and name construction
+	"csname":      true,
+	"expandafter": true,
+	"noexpand":    true,
+	// Category-code and character-code manipulation
+	"catcode":   true,
+	"mathcode":  true,
+	"lccode":    true,
+	"uccode":    true,
+	"sfcode":    true,
+	"delcode":   true,
+	"lowercase": true,
+	"uppercase": true,
+	// Every-token hooks
+	"everyjob":     true,
+	"everypar":     true,
+	"everymath":    true,
+	"everydisplay": true,
+	"everyhbox":    true,
+	"everyvbox":    true,
+	"everycr":      true,
+	"everyeof":     true,
+	// Loop primitive (the \repeat terminator is safe on its own)
+	"loop": true,
+	// Diagnostic / output primitives
+	"message":    true,
+	"errmessage": true,
+	"special":    true,
+	"shipout":    true,
+	// PDF primitives
+	"pdfobj":        true,
+	"pdfliteral":    true,
+	"pdfximage":     true,
+	"pdfrefximage":  true,
+	"pdflastximage": true,
+	"pdfcatalog":    true,
+	"pdfinfo":       true,
+	"pdfnames":      true,
+	"pdffontattr":   true,
+	"pdfstartlink":  true,
+	"pdfendlink":    true,
+	"pdfoutline":    true,
+	"pdfannot":      true,
+	// Immediate modifier
+	"immediate": true,
+	// Introspection / tracing
+	"meaning":     true,
+	"show":        true,
+	"showthe":     true,
+	"showbox":     true,
+	"tracingall":  true,
+	"inputlineno": true,
+	"jobname":     true,
+	"closeout":    true,
+}
+
+// sanitizeLatex sanitizes untrusted user input for safe insertion into
+// latexTemplate. It uses a denylist strategy: all LaTeX control sequences are
+// passed through verbatim unless they appear in dangerousCommands, in which
+// case they are silently dropped together with any immediately following
+// brace-delimited or bracket-delimited argument.
+//
+// Plain text (non-command characters) is passed through unchanged so that
+// math operators, punctuation, and Unicode text all render correctly.
+//
+// Security model:
+//   - Dangerous commands (file I/O, shell exec, macro defs, catcode changes,
+//     PDF primitives) are stripped entirely.
+//   - Safe math and text commands (\frac, \sqrt, \alpha, \begin, \end, …)
+//     are preserved so legitimate LaTeX still compiles.
+//   - No escaping of TeX specials is performed because they are required for
+//     mathematical formulas (e.g. $, {, }, ^, _).
+func sanitizeLatex(s string) string {
 	s = strings.TrimSpace(s)
-
-	// Remove surrounding $$ ... $$ (display math).
-	if strings.HasPrefix(s, "$$") && strings.HasSuffix(s, "$$") && len(s) > 4 {
-		s = strings.TrimSpace(s[2 : len(s)-2])
-		return s
+	if s == "" {
+		return ""
 	}
 
-	// Remove surrounding \[ ... \] (display math).
-	if strings.HasPrefix(s, `\[`) && strings.HasSuffix(s, `\]`) && len(s) > 4 {
-		s = strings.TrimSpace(s[2 : len(s)-2])
-		return s
+	var out strings.Builder
+	out.Grow(len(s))
+
+	runes := []rune(s)
+	i := 0
+	for i < len(runes) {
+		ch := runes[i]
+
+		if ch != '\\' {
+			out.WriteRune(ch)
+			i++
+			continue
+		}
+
+		// ch == '\\'
+		if i+1 >= len(runes) {
+			// Trailing backslash – emit as-is.
+			out.WriteRune('\\')
+			i++
+			continue
+		}
+
+		next := runes[i+1]
+
+		if !unicode.IsLetter(next) {
+			// Control symbol (\\, \,, \;, \[, \], etc.) – always safe, emit as-is.
+			out.WriteRune('\\')
+			out.WriteRune(next)
+			i += 2
+			continue
+		}
+
+		// Control word: collect all consecutive letters after the backslash.
+		j := i + 1
+		for j < len(runes) && unicode.IsLetter(runes[j]) {
+			j++
+		}
+		word := string(runes[i+1 : j])
+
+		// Also consume any immediately trailing digits that are part of the
+		// command token (e.g. \write18, \openout15, \read0, \closeout15).
+		// We track the end of the "word+digits" span separately so that the
+		// denylist lookup still uses only the letter portion.
+		jd := j
+		for jd < len(runes) && unicode.IsDigit(runes[jd]) {
+			jd++
+		}
+
+		if dangerousCommands[strings.ToLower(word)] {
+			// Drop the command (including any trailing digits).
+			// Then consume ALL immediately following { } and [ ] argument
+			// groups (with proper nesting) to avoid leaving orphaned
+			// delimiters in the output.
+			k := jd
+			for {
+				// Skip optional whitespace between command/arg and next arg.
+				ws := k
+				for ws < len(runes) && (runes[ws] == ' ' || runes[ws] == '\t') {
+					ws++
+				}
+				if ws >= len(runes) || (runes[ws] != '{' && runes[ws] != '[') {
+					break
+				}
+				opener := runes[ws]
+				closer := map[rune]rune{'{': '}', '[': ']'}[opener]
+				depth := 1
+				k = ws + 1 // skip opener
+				for k < len(runes) && depth > 0 {
+					if runes[k] == opener {
+						depth++
+					} else if runes[k] == closer {
+						depth--
+					}
+					k++
+				}
+			}
+			i = k
+			continue
+		}
+
+		// Safe command: emit backslash + word (without the trailing digits,
+		// which will be emitted as plain text in the next iteration).
+		out.WriteRune('\\')
+		out.WriteString(word)
+		i = j
 	}
 
-	// Remove surrounding $ ... $ (inline math).
-	if strings.HasPrefix(s, "$") && strings.HasSuffix(s, "$") && len(s) > 2 {
-		s = strings.TrimSpace(s[1 : len(s)-1])
-		return s
-	}
-
-	return s
+	return out.String()
 }
 
 // Render takes a LaTeX formula string and returns PNG image bytes.
@@ -63,7 +246,11 @@ func stripMathDelimiters(s string) string {
 func (r *Renderer) Render(latex string) ([]byte, error) {
 	// Strip any outer math delimiters the LLM may have included to avoid
 	// nesting them inside the $$ ... $$ already present in the template.
-	latex = stripMathDelimiters(latex)
+	latex = sanitizeLatex(latex)
+
+	if latex == "" {
+		return nil, fmt.Errorf("No latex code extracted")
+	}
 
 	// Create a scoped temporary directory for all intermediate files.
 	tmpDir, err := os.MkdirTemp("", "latexrender-*")
@@ -112,6 +299,8 @@ func (r *Renderer) Render(latex string) ([]byte, error) {
 		"-trim",
 		"+repage",
 		"-background", "white",
+		"-bordercolor", "white",
+		"-border", "20x20",
 		"-alpha", "remove",
 		pdfPath,
 		pngPath,

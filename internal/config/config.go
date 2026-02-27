@@ -14,6 +14,7 @@ type Config struct {
 	OpenRouterAPIKey string
 	AllowedUserIDs   map[int64]bool
 	LLMModel         string
+	FreeModel        string
 	RenderTimeout    time.Duration
 	LogLevel         string
 }
@@ -48,7 +49,12 @@ func Load() (*Config, error) {
 
 	model := os.Getenv("LLM_MODEL")
 	if model == "" {
-		model = "openai/gpt-5-mini"
+		model = "openai/gpt-5-nano"
+	}
+
+	freeModel := os.Getenv("FREE_LLM_MODEL")
+	if freeModel == "" {
+		freeModel = "qwen/qwen3-vl-235b-a22b-thinking"
 	}
 
 	renderTimeout := 60 * time.Second
@@ -70,6 +76,7 @@ func Load() (*Config, error) {
 		OpenRouterAPIKey: apiKey,
 		AllowedUserIDs:   allowedIDs,
 		LLMModel:         model,
+		FreeModel:        freeModel,
 		RenderTimeout:    renderTimeout,
 		LogLevel:         logLevel,
 	}, nil

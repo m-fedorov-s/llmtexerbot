@@ -93,14 +93,15 @@ func (b *Bot) handleUpdate(update tgbotapi.Update) {
 	userID := msg.From.ID
 	chatID := msg.Chat.ID
 
-	// Authorization check.
-	if !b.cfg.IsUserAllowed(userID) {
-		slog.Warn("Unauthorized access attempt",
+	// Determine if user is authorized for the configured model.
+	// Unauthorized users will be routed to the free model.
+	isAuthorized := b.cfg.IsUserAllowed(userID)
+	if !isAuthorized {
+		slog.Info("Unauthorized user routed to free model",
 			"user_id", userID,
 			"username", msg.From.UserName,
+			"model", b.cfg.FreeModel,
 		)
-		b.sendText(chatID, "Sorry, access denied.")
-		return
 	}
 
 	// Command handling.
@@ -116,7 +117,7 @@ func (b *Bot) handleUpdate(update tgbotapi.Update) {
 
 	// Photo handling.
 	if msg.Photo != nil && len(msg.Photo) > 0 {
-		b.handlePhoto(msg)
+		b.handlePhoto(msg, isAuthorized)
 		return
 	}
 
@@ -125,11 +126,14 @@ func (b *Bot) handleUpdate(update tgbotapi.Update) {
 }
 
 // handlePhoto processes an incoming photo message end-to-end.
-func (b *Bot) handlePhoto(msg *tgbotapi.Message) {
+// The isAuthorized parameter determines which model to use: authorized users get the
+// configured model, while unauthorized users are routed to the free model.
+func (b *Bot) handlePhoto(msg *tgbotapi.Message, isAuthorized bool) {
 	chatID := msg.Chat.ID
 
 	// Send a "processing" indicator so the user knows we're working.
 	processingMsg := tgbotapi.NewMessage(chatID, "⏳ Processing your image...")
+	processingMsg.ReplyToMessageID = msg.MessageID
 	sent, err := b.api.Send(processingMsg)
 	if err != nil {
 		slog.Warn("Failed to send processing message", "error", err)
@@ -154,18 +158,33 @@ func (b *Bot) handlePhoto(msg *tgbotapi.Message) {
 		return
 	}
 
+	// Determine model based on authorization status.
+	// Authorized users use the configured model; unauthorized users use the free model.
+	var modelOverride string
+	if !isAuthorized {
+		modelOverride = b.cfg.FreeModel
+	}
+
 	// Extract LaTeX via LLM.
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	latex, err := b.llm.ExtractLatex(ctx, imageBytes)
+	latex, err := b.llm.ExtractLatexWithModel(ctx, imageBytes, modelOverride)
 	if err != nil {
-		slog.Error("LLM extraction failed", "user_id", msg.From.ID, "error", err)
+		slog.Error("LLM extraction failed", "user_id", msg.From.ID, "model", modelOverride, "error", err)
 		b.sendText(chatID, "❌ Failed to extract LaTeX from the image. Please try again.")
 		return
 	}
 
-	slog.Info("Extracted LaTeX", "user_id", msg.From.ID, "latex", latex)
+	slog.Info("Extracted LaTeX", "user_id", msg.From.ID, "model", modelOverride, "latex", latex)
+
+	if latex == "" {
+		b.sendText(chatID, "❌ No LaTeX content found in the image")
+		return
+	}
+
+	editMessage := tgbotapi.NewEditMessageText(chatID, sent.MessageID, "⏳ Rendering LaTeX...")
+	sent, err = b.api.Send(editMessage)
 
 	// Render LaTeX to PNG.
 	pngBytes, err := b.renderer.Render(latex)
@@ -183,7 +202,7 @@ func (b *Bot) handlePhoto(msg *tgbotapi.Message) {
 		Name:  "formula.png",
 		Bytes: pngBytes,
 	})
-	photoMsg.Caption = "✅ Rendered formula"
+	photoMsg.Caption = "✅ Done"
 	if _, err := b.api.Send(photoMsg); err != nil {
 		slog.Error("Failed to send rendered photo", "error", err)
 		b.sendText(chatID, "❌ Failed to send the rendered image.")

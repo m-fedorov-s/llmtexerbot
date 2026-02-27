@@ -23,6 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     imagemagick \
     ghostscript \
     ca-certificates \
+    texlive-lang-cyrillic \
     && rm -rf /var/lib/apt/lists/*
 
 # ImageMagick ships with a restrictive policy that blocks PDF conversion.
