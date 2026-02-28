@@ -23,6 +23,8 @@ Send me a photo of a mathematical formula or equation, and I will:
 2. Render it back as a clean image
 3. Return both the rendered image and the raw LaTeX code
 
+Alternatively, you can send me raw LaTeX code directly, and I will render it for you.
+
 Commands:
 /start - Show this welcome message
 /help  - Show this welcome message`
@@ -121,8 +123,19 @@ func (b *Bot) handleUpdate(update tgbotapi.Update) {
 		return
 	}
 
+	// Text handling (if no photo).
+	if msg.Text != "" {
+		b.handleText(msg)
+		return
+	}
+
 	// Any other message type.
-	b.sendText(chatID, "Please send a photo of a mathematical formula.")
+	b.sendText(chatID, "Please send a photo of a mathematical formula or raw LaTeX code.")
+}
+
+// handleText processes a plain text message as LaTeX code.
+func (b *Bot) handleText(msg *tgbotapi.Message) {
+	b.renderAndSend(msg.Chat.ID, msg.Text, msg.MessageID, false)
 }
 
 // handlePhoto processes an incoming photo message end-to-end.
@@ -183,15 +196,33 @@ func (b *Bot) handlePhoto(msg *tgbotapi.Message, isAuthorized bool) {
 		return
 	}
 
-	editMessage := tgbotapi.NewEditMessageText(chatID, sent.MessageID, "⏳ Rendering LaTeX...")
-	sent, err = b.api.Send(editMessage)
+	b.renderAndSend(chatID, latex, msg.MessageID, true)
+}
+
+// renderAndSend is a common helper to render LaTeX and send the result back to the user.
+func (b *Bot) renderAndSend(chatID int64, latex string, replyToID int, sendRaw bool) {
+	// Send a "rendering" indicator.
+	renderMsg := tgbotapi.NewMessage(chatID, "⏳ Rendering LaTeX...")
+	renderMsg.ReplyToMessageID = replyToID
+	sent, err := b.api.Send(renderMsg)
+	if err != nil {
+		slog.Warn("Failed to send rendering message", "error", err)
+	}
+
+	// Delete the "rendering" message when done (best-effort).
+	defer func() {
+		if sent.MessageID != 0 {
+			del := tgbotapi.NewDeleteMessage(chatID, sent.MessageID)
+			_, _ = b.api.Request(del)
+		}
+	}()
 
 	// Render LaTeX to PNG.
 	pngBytes, err := b.renderer.Render(latex)
 	if err != nil {
-		slog.Error("Render failed", "user_id", msg.From.ID, "error", err)
+		slog.Error("Render failed", "chat_id", chatID, "error", err)
 		b.sendText(chatID, fmt.Sprintf(
-			"❌ Failed to render the LaTeX. The extracted code was:\n\n`%s`",
+			"❌ Failed to render the LaTeX. The code was:\n\n`%s`",
 			latex,
 		))
 		return
@@ -203,17 +234,21 @@ func (b *Bot) handlePhoto(msg *tgbotapi.Message, isAuthorized bool) {
 		Bytes: pngBytes,
 	})
 	photoMsg.Caption = "✅ Done"
+	photoMsg.ReplyToMessageID = replyToID
 	if _, err := b.api.Send(photoMsg); err != nil {
 		slog.Error("Failed to send rendered photo", "error", err)
 		b.sendText(chatID, "❌ Failed to send the rendered image.")
 		return
 	}
 
-	// Send the raw LaTeX code as a formatted text message.
-	latexMsg := tgbotapi.NewMessage(chatID, fmt.Sprintf("📝 LaTeX code:\n\n```\n%s\n```", latex))
-	latexMsg.ParseMode = tgbotapi.ModeMarkdown
-	if _, err := b.api.Send(latexMsg); err != nil {
-		slog.Warn("Failed to send LaTeX text", "error", err)
+	// Send the raw LaTeX code as a formatted text message only if requested (e.g. for OCR).
+	if sendRaw {
+		latexMsg := tgbotapi.NewMessage(chatID, fmt.Sprintf("📝 LaTeX code:\n\n```\n%s\n```", latex))
+		latexMsg.ParseMode = tgbotapi.ModeMarkdown
+		latexMsg.ReplyToMessageID = replyToID
+		if _, err := b.api.Send(latexMsg); err != nil {
+			slog.Warn("Failed to send LaTeX text", "error", err)
+		}
 	}
 }
 
