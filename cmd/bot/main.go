@@ -31,7 +31,7 @@ func main() {
 	)
 
 	// Wire up dependencies.
-	llmClient := llm.NewClient(cfg.OpenRouterAPIKey, cfg.LLMModel)
+	llmClient := llm.NewClient(cfg, cfg.LLMModel)
 	rend := renderer.New(cfg.RenderTimeout)
 
 	telegramBot, err := bot.New(cfg, llmClient, rend)

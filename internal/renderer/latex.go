@@ -19,6 +19,8 @@ const latexTemplate = `\documentclass[preview,border=5pt,width=8cm]{standalone}
 \usepackage{amsmath}
 \usepackage{amssymb}
 \usepackage{amsfonts}
+\usepackage{enumitem}
+\usepackage{tikz}
 \frenchspacing
 \begin{document}
 %s

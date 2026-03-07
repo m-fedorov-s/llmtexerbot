@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -10,13 +11,14 @@ import (
 
 // Config holds all application configuration loaded from environment variables.
 type Config struct {
-	TelegramBotToken string
-	OpenRouterAPIKey string
-	AllowedUserIDs   map[int64]bool
-	LLMModel         string
-	FreeModel        string
-	RenderTimeout    time.Duration
-	LogLevel         string
+	TelegramBotToken  string
+	OpenRouterAPIKey  string
+	AllowedUserIDs    map[int64]bool
+	LLMModel          string
+	FreeModel         string
+	OpenRouterTimeout time.Duration
+	RenderTimeout     time.Duration
+	LogLevel          string
 }
 
 // Load reads configuration from environment variables and returns a validated Config.
@@ -49,12 +51,22 @@ func Load() (*Config, error) {
 
 	model := os.Getenv("LLM_MODEL")
 	if model == "" {
+		slog.Warn("No llm model found in env, using gpt-5-nano")
 		model = "openai/gpt-5-nano"
 	}
 
 	freeModel := os.Getenv("FREE_LLM_MODEL")
 	if freeModel == "" {
 		freeModel = "qwen/qwen3-vl-235b-a22b-thinking"
+	}
+
+	openRouterTimeout := 5 * time.Minute
+	if raw := os.Getenv("OPENROUTER_TIMEOUT"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid OPENROUTER_TIMEOUT %q: %w", raw, err)
+		}
+		openRouterTimeout = d
 	}
 
 	renderTimeout := 60 * time.Second
@@ -72,13 +84,14 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		TelegramBotToken: token,
-		OpenRouterAPIKey: apiKey,
-		AllowedUserIDs:   allowedIDs,
-		LLMModel:         model,
-		FreeModel:        freeModel,
-		RenderTimeout:    renderTimeout,
-		LogLevel:         logLevel,
+		TelegramBotToken:  token,
+		OpenRouterAPIKey:  apiKey,
+		AllowedUserIDs:    allowedIDs,
+		LLMModel:          model,
+		FreeModel:         freeModel,
+		OpenRouterTimeout: openRouterTimeout,
+		RenderTimeout:     renderTimeout,
+		LogLevel:          logLevel,
 	}, nil
 }
 

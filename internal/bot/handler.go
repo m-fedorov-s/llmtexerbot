@@ -179,7 +179,8 @@ func (b *Bot) handlePhoto(msg *tgbotapi.Message, isAuthorized bool) {
 	}
 
 	// Extract LaTeX via LLM.
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	// Use large timeout here, timeout from the config is used inside.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
 	latex, err := b.llm.ExtractLatexWithModel(ctx, imageBytes, modelOverride)

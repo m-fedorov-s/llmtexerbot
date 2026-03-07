@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"llmtexer/internal/config"
 )
 
 const (
@@ -37,12 +39,12 @@ type Client struct {
 }
 
 // NewClient creates a new OpenRouter LLM client.
-func NewClient(apiKey, model string) *Client {
+func NewClient(cfg *config.Config, model string) *Client {
 	return &Client{
-		apiKey: apiKey,
+		apiKey: cfg.OpenRouterAPIKey,
 		model:  model,
 		httpClient: &http.Client{
-			Timeout: httpTimeout,
+			Timeout: cfg.OpenRouterTimeout,
 		},
 	}
 }
@@ -154,10 +156,10 @@ func (c *Client) ExtractLatexWithModel(ctx context.Context, imageBytes []byte, m
 Formatting Requirements:
 1. Use single dollar signs ($...$) for ALL mathematical formulas (both inline and standalone).
 2. NEVER use double dollar signs ($$...$$).
-3. Assume that common pakages such as amsmath and amssymb are available.
+3. Assume that common pakages are available: amsmath, amssymb, amsfonts, enumitem, tikz.
 4. Use 'itemize' or 'enumerate' environments for lists, if nessesary.
 5. Avoid using uncommon unicode symbols, always prefer latex commands.
-6. Preserve the original structure, symbols, and surrounding text exactly.
+6. Preserve the original structure, symbols, and surrounding text exactly. Do not skip newlines.
 7. Output the transcription only.
 `,
 					},
